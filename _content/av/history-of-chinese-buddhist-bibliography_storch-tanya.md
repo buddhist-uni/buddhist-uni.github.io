@@ -9,8 +9,8 @@ status: featured
 course: east-asian-roots
 tags:
   - mahayana-canon
-  - paper
-  - historiography
+  - mahayana-vinaya
+  - roots
 year: 2015
 month: mar
 publisher: nbn
