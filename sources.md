@@ -17,7 +17,7 @@ Only a tiny fraction of their contents could be featured on this website, so ple
 * [Bhante Sujato's books on Lulu](https://www.lulu.com/search?adult_audience_rating=00&page=1&pageSize=10&q=sujato&project_type=EBOOK){:data-slug="sujato"}
 * [Ajahn Maha Boowa](http://www.luangta.eu/site/books.php){:data-slug="boowa"}
 * [Ajahn Suchart](https://www.phrasuchart.com/enbook/){:data-slug="suchart"}
-* [Bhikkhu Buddhadasa's Suan Mokkh](https://www.suanmokkh.org/books){:data-slug="buddhadasa"} ([Mirror](https://web.archive.org/web/20210412074634/https://www.bia.or.th/en/index.php/teachings-by-buddhadasa-bhikkhu/ebooks/pdf){:data-slug="buddhadasa"})
+* [Bhikkhu Buddhadasa's Suan Mokkh](https://web.archive.org/web/20260814222115/suanmokkh.org/books){:data-slug="buddhadasa"} ([Mirror](https://web.archive.org/web/20210412074634/https://www.bia.or.th/en/index.php/teachings-by-buddhadasa-bhikkhu/ebooks/pdf){:data-slug="buddhadasa"})
 * [Truth is Within (Yuttadhammo Bhikkhu)](https://yuttadhammo.sirimangalo.org/p/about.html){:data-slug="yuttadhammo"}
 * [Bhikkhu Anandajoti's Dharma Records](https://dharma-records.buddhasasana.net/){:data-slug="anandajoti"}
   * [Ancient Buddhist Texts](https://www.ancient-buddhist-texts.net/Texts-and-Translations/TT-index.htm)
