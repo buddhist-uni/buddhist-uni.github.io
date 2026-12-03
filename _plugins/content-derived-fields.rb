@@ -69,7 +69,7 @@ module Jekyll
         return 4
      end
 
-    Jekyll::Hooks.register :content, :pre_render do |item|
+    def self.derive_fields(item)
         # content_path
         item.data['content_path'] = item.relative_path[9...-3]
 
@@ -128,16 +128,21 @@ module Jekyll
     # read as "?". So the title becomes "Compassionate Violence? On the…" for
     # every page, list, feed and citation, and the original is kept in
     # raw_title for the layouts that split off the subtitle.
-    # This runs on :site, :post_read rather than in the :pre_render hook above,
-    # because other items' titles are shown on pages that render before the
-    # item itself: author pages (the authors collection comes first) and the
-    # similar content lists on other content pages.
+    def self.drop_colon_after_question(item)
+        raw_title = item.data['title'].to_s
+        return unless raw_title.match?(/[?!]: /)
+        item.data['raw_title'] = raw_title
+        item.data['title'] = raw_title.gsub(/([?!]): /, '\1 ')
+    end
+
+    # Everything is set right after the site is read, before anything renders,
+    # because pages that render before an item still show its values: author
+    # pages (the authors collection comes first) and the similar content lists
+    # on other content pages.
     Jekyll::Hooks.register :site, :post_read do |site|
         site.collections['content'].docs.each do |item|
-            raw_title = item.data['title'].to_s
-            next unless raw_title.match?(/[?!]: /)
-            item.data['raw_title'] = raw_title
-            item.data['title'] = raw_title.gsub(/([?!]): /, '\1 ')
+            derive_fields(item)
+            drop_colon_after_question(item)
         end
     end
   end
