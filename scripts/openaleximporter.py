@@ -303,10 +303,11 @@ title: "{title}"
           fd.write(f"  - {tag}\n")
     fd.write("  - \n")
     fd.write(f"year: {work['publication_year']}\n")
-    try:
-      fd.write(f"month: {MONTHS[int(work['publication_date'][5:7])-1]}\n")
-    except TypeError:
-      pass
+    if work.get('publication_date_precision') != 'year':
+      try:
+        fd.write(f"month: {MONTHS[int(work['publication_date'][5:7])-1]}\n")
+      except (TypeError, KeyError, ValueError, IndexError):
+        pass
 
     try:
       journal_name = title_case(work['primary_location']['source']['display_name'].replace('"', "\\\""))
