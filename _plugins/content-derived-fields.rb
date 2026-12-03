@@ -69,7 +69,7 @@ module Jekyll
         return 4
      end
 
-    Jekyll::Hooks.register :content, :pre_render do |item|
+    def self.derive_fields(item)
         # content_path
         item.data['content_path'] = item.relative_path[9...-3]
 
@@ -120,6 +120,30 @@ module Jekyll
             end
         end
         item.data['expected_value'] = item.data['expected_value'].to_f.round(3)
+    end
+
+    # A title such as "Compassionate Violence?: On the Ethical Implications of
+    # Tantric Buddhist Ritual" keeps the colon in the front matter, because the
+    # colon is what separates the subtitle. On the site, though, the "?:" should
+    # read as "?". So the title becomes "Compassionate Violence? On the…" for
+    # every page, list, feed and citation, and the original is kept in
+    # raw_title for the layouts that split off the subtitle.
+    def self.drop_colon_after_question(item)
+        raw_title = item.data['title'].to_s
+        return unless raw_title.match?(/[?!]: /)
+        item.data['raw_title'] = raw_title
+        item.data['title'] = raw_title.gsub(/([?!]): /, '\1 ')
+    end
+
+    # Everything is set right after the site is read, before anything renders,
+    # because pages that render before an item still show its values: author
+    # pages (the authors collection comes first) and the similar content lists
+    # on other content pages.
+    Jekyll::Hooks.register :site, :post_read do |site|
+        site.collections['content'].docs.each do |item|
+            derive_fields(item)
+            drop_colon_after_question(item)
+        end
     end
   end
 end

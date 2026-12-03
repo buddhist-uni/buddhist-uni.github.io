@@ -1,6 +1,6 @@
 ---
 title: >-
-    Do Stages Belong at the Center of Developmental Theory? A Commentary on Piaget's Stages
+    Do Stages Belong at the Center of Developmental Theory?: A Commentary on Piaget's Stages
 authors:
   - "Theo L. Dawson-Tunik"
   - "Kurt W. Fischer"

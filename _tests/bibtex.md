@@ -46,3 +46,11 @@ Bibtex pulls doi from source: {% if bib contains "doi={" %}Pass ✅{% else %}FAI
 Test is valid (piece has journal but no publisher or address): {% if testc.address or testc.publisher %}FAIL ❌{% else %}{% if testc.journal == 'jpts' %}Pass ✅{% else %}FAIL ❌{% endif %}{% endif %}  
 Bibtex pulls publisher from the journal: {% if bib contains "publisher=" %}Pass ✅{% else %}FAIL ❌{% endif %}  
 Bibtex pulls address from the publisher: {% if bib contains "address=" %}Pass ✅{% else %}FAIL ❌{% endif %}  
+
+{% assign testc = site.content | find: "url", "/content/articles/compassionate-violence_gray-david" %}
+```
+{% capture bib %}{% include content.bibtex.liquid content=testc %}{% endcapture %}{{ bib }}
+```
+
+Test is valid (front matter title has "?: "): {% if testc.raw_title contains "Violence?: On" %}Pass ✅{% else %}FAIL ❌{% endif %}  
+Bibtex drops the colon after "?": {% if bib contains "?:" %}FAIL ❌{% elsif bib contains "{V}iolence? {O}n" %}Pass ✅{% else %}FAIL ❌{% endif %}  
