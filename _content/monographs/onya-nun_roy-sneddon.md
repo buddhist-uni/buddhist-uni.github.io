@@ -1,5 +1,5 @@
 ---
-title: "Onya Nun: Theravada Bhikkunis in Australia"
+title: "Onya Nun!: Theravada Bhikkunis in Australia"
 authors:
   - "Roy Sneddon"
 editor: "Elyse Chapman"
