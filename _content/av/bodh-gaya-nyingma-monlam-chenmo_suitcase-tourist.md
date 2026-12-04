@@ -17,4 +17,4 @@ minutes: 32
 
 An unnarrated, high definition B-roll walk-through of the Mahabodhi Temple complex in Bodhgaya, Bihar, filmed during the 36th annual Nyingma Mönlam Chenmo (སྔ་འགྱུར་རྙིང་མའི་སྨོན་ལམ་ཆེན་མོ།), or Great Prayer Festival for World Peace.
 
-Winding past the sacred Bodhi Tree and temple grounds amid thousands of monastic and lay pilgrims, the footage offers an immersive window into contemporary Buddhist pilgrimage and devotional life.
+Winding past the sacred Bodhi Tree and temple grounds amid thousands of monastic and lay pilgrims, the footage offers an immersive window into contemporary Buddhist pilgrimage and public devotion.
