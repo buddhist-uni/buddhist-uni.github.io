@@ -640,7 +640,14 @@ def all_folders_with_name_by_course(folder_name: str, importer_type: str, unread
   with yaspin(text=f"Loading all {importer_type} folders..."):
     for folder in all_folders:
       parent = folder['parents'][0]
-      assert parent in unread_id_to_course_name_map, f"{gdrive_base.FOLDER_LINK_PREFIX}{parent} wasn't found in the predictable unread folders list"
+      if parent not in unread_id_to_course_name_map:
+        parent_item = gdrive.gcache.get_item(parent)
+        assert parent_item is not None, f"{gdrive_base.FOLDER_LINK_PREFIX}{parent} wasn't found in gcache"
+        assert 'unread' in parent_item['name'].lower(), f"{gdrive_base.FOLDER_LINK_PREFIX}{parent} ({parent_item['name']!r}) isn't an unread folder? Why does it have a \"{folder_name}\" subfolder?"
+        grandpa = parent_item['parent_id']
+        course_name = gdrive.get_course_for_folder(grandpa)
+        assert course_name, f"Couldn't find a course name for {gdrive_base.FOLDER_LINK_PREFIX}{grandpa} (parent of {gdrive_base.FOLDER_LINK_PREFIX}{parent})"
+        unread_id_to_course_name_map[parent] = course_name
       course_to_auto_folder[unread_id_to_course_name_map[parent]] = folder['id']
       auto_folder_to_course[folder['id']] = unread_id_to_course_name_map[parent]
   print(f"Got {len(course_to_auto_folder)} {importer_type} folders")
