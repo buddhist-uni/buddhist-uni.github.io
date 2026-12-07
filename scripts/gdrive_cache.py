@@ -9,9 +9,13 @@ from mimetypes import guess_extension
 from pathlib import Path
 from typing import Callable, Optional
 from tqdm import tqdm
+import os
+import shlex
+import subprocess
 import sys
-import gdrive
+import tempfile
 import shutil
+import yaml
 from strutils import (
   md5,
   prompt,
@@ -822,8 +826,76 @@ def clear_cache_beyond_level(delete_beyond: int=100):
   )
   print("Tip: You can also run 'gdrive_cache.py clean' to clean up dangling cache files and potentially free up more space.")
 
-def print_backup_levels_list(statistics: bool=False):
+def _open_level_in_editor(level: BackupLevel, saved_files: list[tuple[dict, Path, int]]) -> Path | None:
+  if level.finder is None:
+    print(f"Level {level.level} ({level.name}) is a breakpoint and adds no files of its own.")
+    return None
+  if not saved_files:
+    print(f"Level {level.level} ({level.name}) has 0 cached files unique to it.")
+    return None
+  total_size = sum(size for _, _, size in saved_files)
+  entries = []
+  for file, local_path, size in saved_files:
+    parent_id = file.get('parent_id') or (file.get('parents') or [None])[0]
+    entries.append({
+      'folder': gdrive.folderid_to_course_string(parent_id) if parent_id else "",
+      'name': file['name'],
+      'size': format_size(size),
+      'bytes': size,
+      'path': str(local_path),
+    })
+  entries.sort(key=lambda e: (-e['bytes'], e['folder'].lower(), e['name'].lower()))
+  with tempfile.NamedTemporaryFile(
+    mode='w',
+    encoding='utf-8',
+    prefix=f"gdrive_cache_lvl{level.level}_",
+    suffix='.yaml',
+    delete=False,
+  ) as tmp:
+    tmp.write(
+      f"# Level {level.level} ({level.name}) — {len(entries)} cached files unique to this level ({format_size(total_size)})\n"
+    )
+    yaml.safe_dump(entries, tmp, sort_keys=False, allow_unicode=True)
+    tmp_path = Path(tmp.name)
+  print(f"Saved {len(saved_files)} files ({format_size(total_size)}) to {tmp_path}")
+  editor = shlex.split(os.environ.get('EDITOR') or 'vim')
+  subprocess.run([*editor, str(tmp_path)])
+  return tmp_path
+
+def list_level_files(target_level: int, cache=None, backup_levels=None):
+  cache = cache or gdrive.gcache
+  backup_levels = BACKUP_LEVELS if backup_levels is None else backup_levels
+  if target_level not in backup_levels:
+    valid = ", ".join(str(lvl) for lvl, bl in backup_levels.items() if bl.finder)
+    print(f"No backup level {target_level}. Valid levels: {valid}", file=sys.stderr)
+    sys.exit(1)
+  target_bl = backup_levels[target_level]
+  if target_bl.finder is None:
+    print(f"Level {target_bl.level} ({target_bl.name}) is a breakpoint and adds no files of its own.")
+    return
+  seen_hashes = {None, ''}
+  saved_files: list[tuple[dict, Path, int]] = []
+  for lvl, bl in backup_levels.items():
+    if bl.finder is None:
+      continue
+    if lvl > target_level:
+      break
+    for file in bl.finder():
+      target_path = cache.get_cache_path_for_file(file)
+      if not target_path:
+        continue
+      file_hash = _active_hash_for_item(file)
+      if file_hash in seen_hashes:
+        continue
+      seen_hashes.add(file_hash)
+      if lvl == target_level and target_path.is_file():
+        saved_files.append((file, target_path, target_path.lstat().st_size))
+  _open_level_in_editor(target_bl, saved_files)
+
+def print_backup_levels_list(statistics: bool=False, cache=None, backup_levels=None):
   """`statistics` replaces the generic description with current fill level stats"""
+  cache = cache or gdrive.gcache
+  backup_levels = BACKUP_LEVELS if backup_levels is None else backup_levels
   print("\033[1mGoogle Drive Backup Levels\033[0m")
   print(
 """
@@ -834,16 +906,16 @@ The bold levels are semantic breakpoints which add no content themselves. You're
 The current backup levels are as follows:
 """
   )
-  seen_file_md5s = set()
-  seen_file_md5s.add(None)
+  seen_hashes = {None, ''}
   cum_sum_size = 0
   cum_sum_dl_size = 0
+  saved_by_level: dict[int, list[tuple[dict, Path, int]]] = {}
 
   if statistics:
     print(f"\033[4m  Lvl: {'Level Name':<16}{'This Level':^27} {'Cummulative':^27}\033[0m")
   else:
     print(f"\033[4m  Lvl: {'Level Name':<16}{'Est. Size':>9} - {'Description'}\033[0m")
-  for lvl, bl in BACKUP_LEVELS.items():
+  for lvl, bl in backup_levels.items():
     if bl.finder is None:
       print(f"\033[1m  {lvl:3d}: {'^'+bl.name+'^':<16}{"\"" if (bl.level or statistics) else "0 B":^9} - {bl.description if not statistics else ''}\033[0m")
     else:
@@ -852,20 +924,28 @@ The current backup levels are as follows:
       this_level_overlap_size = 0
       this_level_overlap_dl_size = 0
       this_level_inc_dl_size = 0
+      level_saved: list[tuple[dict, Path, int]] = []
       while files:
         file = files.pop()
-        target_path = gdrive.gcache.get_cache_path_for_file(file)
+        target_path = cache.get_cache_path_for_file(file)
         if not target_path:
           continue
-        if file.get('md5Checksum') in seen_file_md5s:
-          this_level_overlap_size += file['size']
-          if statistics and target_path.exists():
-            this_level_overlap_dl_size += file['size']
+        file_hash = _active_hash_for_item(file)
+        is_cached = statistics and target_path.is_file()
+        cached_size = target_path.lstat().st_size if is_cached else 0
+        file_size = file.get('size') or cached_size
+        if file_hash in seen_hashes:
+          this_level_overlap_size += file_size
+          if is_cached:
+            this_level_overlap_dl_size += cached_size
         else:
-          this_level_inc_size += file['size']
-          seen_file_md5s.add(file['md5Checksum'])
-          if statistics and target_path.exists():
-            this_level_inc_dl_size += file['size']
+          this_level_inc_size += file_size
+          seen_hashes.add(file_hash)
+          if is_cached:
+            this_level_inc_dl_size += cached_size
+            level_saved.append((file, target_path, cached_size))
+      if statistics:
+        saved_by_level[lvl] = level_saved
       cum_sum_size += this_level_inc_size
       cum_sum_dl_size += this_level_inc_dl_size
       if statistics:
@@ -886,6 +966,21 @@ The current backup levels are as follows:
       else:
         description = f"{format_size(cum_sum_size):>9} - {bl.description}"
       print(f"  {lvl:3d}: {bl.name:<16}{description}")
+  if statistics:
+    print()
+    while True:
+      try:
+        raw = input("Enter a level # to inspect in $EDITOR (or blank to quit): ").strip()
+      except (EOFError, KeyboardInterrupt):
+        print()
+        break
+      if not raw or raw.lower() in ('q', 'quit'):
+        break
+      if not raw.isdigit() or int(raw) not in backup_levels:
+        print(f"Invalid level '{raw}'. Enter a level number from the table above.")
+        continue
+      lvl = int(raw)
+      _open_level_in_editor(backup_levels[lvl], saved_by_level.get(lvl, []))
 
 if __name__ == "__main__":
     import argparse
@@ -903,6 +998,13 @@ if __name__ == "__main__":
         return ivalue
 
     levels = subparsers.add_parser("levels", help="Print information about the backup levels")
+    levels.add_argument(
+      'level',
+      nargs='?',
+      type=backup_level,
+      default=None,
+      help="List cached files saved at this specific level (and not before)",
+    )
     levels.add_argument(
       '--stats',
       action="store_true",
@@ -1018,7 +1120,10 @@ if __name__ == "__main__":
           )
     
     if args.command == "levels":
-      print_backup_levels_list(statistics=args.stats)
+      if args.level is not None:
+        list_level_files(args.level)
+      else:
+        print_backup_levels_list(statistics=args.stats)
     elif args.command == "backup":
       if args.min_free_space:
         MIN_FREE_SPACE = args.min_free_space * 1024 * 1024 * 1024

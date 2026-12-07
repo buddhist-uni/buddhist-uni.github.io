@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import hashlib
 import importlib.util
 import sys
@@ -6,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+import yaml
 
 import local_gdrive
 
@@ -373,3 +375,122 @@ def test_shared_thumbnails_kept_for_live_items_and_pruned_for_dangling(gdrive_ca
     assert t_uncached.is_file()
     assert t_spec.is_file()
     assert not t_orphan.exists()
+
+
+def _build_test_levels(gdrive_cache, temp_cache):
+    m_shared = _md5_hex(b'shared-bytes')
+    m_small = _md5_hex(b'small-file')
+    m_big = _md5_hex(b'x' * 500)
+    m_uncached = _md5_hex(b'not-on-disk')
+
+    shared = _make_item(id='f_shared', name='shared.pdf', parents=['dir_pub'], size=12, md5Checksum=m_shared)
+    small = _make_item(id='f_small', name='small.pdf', parents=['dir_unread'], size=10, md5Checksum=m_small)
+    big = _make_item(id='f_big', name='big: title.pdf', parents=['dir_priv'], size=500, md5Checksum=m_big)
+    uncached = _make_item(id='f_uncached', name='uncached.pdf', parents=['dir_priv'], size=999, md5Checksum=m_uncached)
+    gdoc = _make_item(
+        id='gdoc1', version=2, name='Notes', parents=['dir_priv'], size=0,
+        mimeType='application/vnd.google-apps.document', md5Checksum=None,
+    )
+    for item in (shared, small, big, uncached, gdoc):
+        temp_cache.upsert_item(item)
+
+    paths = {}
+    for item, payload in ((shared, b'shared-bytes'), (small, b'small-file'), (big, b'x' * 500), (gdoc, b'g' * 200)):
+        p = temp_cache.get_cache_path_for_file(item)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(payload)
+        paths[item['id']] = p
+
+    later_called = []
+
+    def later_finder():
+        later_called.append(True)
+        return []
+
+    levels = OrderedDict([
+        (1, gdrive_cache.BackupLevel(1, 'first', 'first level', lambda: [shared])),
+        (10, gdrive_cache.BackupLevel(10, 'High', 'breakpoint')),
+        (15, gdrive_cache.BackupLevel(15, 'second', 'second level', lambda: [shared, small, big, uncached, gdoc])),
+        (30, gdrive_cache.BackupLevel(30, 'later', 'later level', later_finder)),
+    ])
+    folder_names = {
+        'dir_pub': 'ethics',
+        'dir_priv': 'ethics/Private',
+        'dir_unread': 'ethics/Unread',
+    }
+    return levels, paths, folder_names, later_called
+
+
+def test_list_level_files_excludes_earlier_levels_persists_yaml_and_opens_editor(gdrive_cache, temp_cache, capsys, monkeypatch):
+    levels, paths, folder_names, later_called = _build_test_levels(gdrive_cache, temp_cache)
+    monkeypatch.setenv('EDITOR', 'myvim -R')
+    opened_cmds = []
+
+    try:
+        with (
+            mock.patch.object(gdrive_cache.gdrive, 'folderid_to_course_string', side_effect=lambda fid: folder_names[fid], create=True),
+            mock.patch.object(gdrive_cache.subprocess, 'run', side_effect=lambda cmd: opened_cmds.append(cmd)),
+        ):
+            gdrive_cache.list_level_files(15, cache=temp_cache, backup_levels=levels)
+
+        assert later_called == []
+        assert len(opened_cmds) == 1
+        assert opened_cmds[0][:2] == ['myvim', '-R']
+        tmp_path = Path(opened_cmds[0][2])
+        assert tmp_path.is_file()
+        assert str(tmp_path) in capsys.readouterr().out
+        text = tmp_path.read_text()
+        assert text.startswith("# Level 15 (second) — 3 cached files unique to this level")
+        assert yaml.safe_load(text) == [
+            {
+                'folder': 'ethics/Private',
+                'name': 'big: title.pdf',
+                'size': '500b',
+                'bytes': 500,
+                'path': str(paths['f_big']),
+            },
+            {
+                'folder': 'ethics/Private',
+                'name': 'Notes',
+                'size': '200b',
+                'bytes': 200,
+                'path': str(paths['gdoc1']),
+            },
+            {
+                'folder': 'ethics/Unread',
+                'name': 'small.pdf',
+                'size': '10b',
+                'bytes': 10,
+                'path': str(paths['f_small']),
+            },
+        ]
+    finally:
+        for cmd in opened_cmds:
+            Path(cmd[-1]).unlink(missing_ok=True)
+
+
+def test_levels_stats_interactive_loop(gdrive_cache, temp_cache, capsys, monkeypatch):
+    levels, paths, folder_names, _ = _build_test_levels(gdrive_cache, temp_cache)
+    monkeypatch.setenv('EDITOR', 'vim')
+    opened_cmds = []
+
+    try:
+        with (
+            mock.patch.object(gdrive_cache.gdrive, 'folderid_to_course_string', side_effect=lambda fid: folder_names[fid], create=True),
+            mock.patch('builtins.input', side_effect=['10', '999', '15', '']),
+            mock.patch.object(gdrive_cache.subprocess, 'run', side_effect=lambda cmd: opened_cmds.append(cmd)),
+        ):
+            gdrive_cache.print_backup_levels_list(statistics=True, cache=temp_cache, backup_levels=levels)
+
+        out = capsys.readouterr().out
+        assert "is a breakpoint" in out
+        assert "Invalid level '999'" in out
+        assert len(opened_cmds) == 1
+        tmp_path = Path(opened_cmds[0][1])
+        assert tmp_path.is_file()
+        assert str(tmp_path) in out
+        parsed = yaml.safe_load(tmp_path.read_text())
+        assert [e['path'] for e in parsed] == [str(paths['f_big']), str(paths['gdoc1']), str(paths['f_small'])]
+    finally:
+        for cmd in opened_cmds:
+            Path(cmd[-1]).unlink(missing_ok=True)

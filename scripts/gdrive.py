@@ -162,12 +162,17 @@ def input_course_string_with_tab_complete(prompt='course: ', prefill=None):
 def folderid_to_course_string(folderid: str) -> str:
   """Returns the `input_course_string_with_tab_complete` representation for the given `folderid`"""
   folderid = link_to_id(folderid)
+  if not folderid:
+    return ""
   course = get_course_for_folder(folderid)
   if course:
     # TODO: Add / at the end if it's in the private folder
     return course
   folder_item = gcache.get_item(folderid)
-  return folderid_to_course_string(folder_item['parent_id']) + '/' + folder_item['name']
+  if not folder_item:
+    return folderid
+  parent = folderid_to_course_string(folder_item['parent_id'])
+  return f"{parent}/{folder_item['name']}" if parent else folder_item['name']
 
 def add_tracked_folder(slug, public, private, gfolders=None):
   gfolders = gfolders or FOLDERS_DATA()
