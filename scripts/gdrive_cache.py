@@ -721,6 +721,14 @@ def _move_cache_files(moves: list[tuple[Path, Path]], confirm_msg: str, dry_run:
     src.rename(dst)
   return True
 
+def _print_clean_footer(cache):
+  trash_dir = cache.file_cache_dir / 'trash'
+  if trash_dir.is_dir():
+    trash_size = sum(p.lstat().st_size for p in trash_dir.rglob('*') if not p.is_dir())
+    if trash_size:
+      print(f"Note: {trash_dir} currently uses {format_size(trash_size)}; empty it manually to reclaim that space.")
+  print("Tip: Need to free up more space? Run 'gdrive_cache.py backup --delete-beyond <level>'.")
+
 def clean_dangling_files(dry_run: bool = False, yes: bool = False, cache=None):
   cache = cache or gdrive.gcache
   with yaspin(text="Scanning cache for dangling files..."):
@@ -729,7 +737,7 @@ def clean_dangling_files(dry_run: bool = False, yes: bool = False, cache=None):
   if not (to_rename or to_trash or to_delete):
     print(f"No dangling files found in the local cache ({format_size(live_bytes)} in use).")
     print("Nothing to do.")
-    print("Tip: Need to free up more space? Run 'gdrive_cache.py backup --delete-beyond <level>'.")
+    _print_clean_footer(cache)
     return
 
   if to_rename:
@@ -741,7 +749,7 @@ def clean_dangling_files(dry_run: bool = False, yes: bool = False, cache=None):
     trash_dir = cache.file_cache_dir / 'trash'
     print(f"Found {len(to_trash)} trashed files still in the active cache ({format_size(trash_bytes)}) to move to {trash_dir}.")
     if _move_cache_files(to_trash, f"Move these {len(to_trash)} files to trash?", dry_run, yes):
-      print(f"Moved {len(to_trash)} files ({format_size(trash_bytes)}) to {trash_dir}. You can empty that folder manually to reclaim that space.")
+      print(f"Moved {len(to_trash)} files ({format_size(trash_bytes)}) to {trash_dir}.")
 
   if to_delete:
     confirm_and_delete(
@@ -756,7 +764,7 @@ def clean_dangling_files(dry_run: bool = False, yes: bool = False, cache=None):
 
   if dry_run:
     print("Dry run: no files were modified or deleted.")
-  print("Tip: Need to free up more space? Run 'gdrive_cache.py backup --delete-beyond <level>'.")
+  _print_clean_footer(cache)
 
 def clear_cache_beyond_level(delete_beyond: int=100):
   file_md5s_seen_already = set()

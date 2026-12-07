@@ -72,7 +72,7 @@ def temp_cache(tmp_path):
         yield cache
 
 
-def test_live_files_and_safety_boundaries_preserved(gdrive_cache, temp_cache):
+def test_live_files_and_safety_boundaries_preserved(gdrive_cache, temp_cache, capsys):
     cache_dir = temp_cache.file_cache_dir
     md5_pdf = _md5_hex(b'pdf-bytes')
     md5_shared = _md5_hex(b'shared-bytes')
@@ -129,6 +129,12 @@ def test_live_files_and_safety_boundaries_preserved(gdrive_cache, temp_cache):
     assert trash_file.exists()
     assert dot_file.exists()
     assert root_note.exists()
+
+    # Even with nothing dangling and nothing moved to trash, clean reminds about trash/ size.
+    gdrive_cache.clean_dangling_files(cache=temp_cache)
+    out = capsys.readouterr().out
+    assert "No dangling files found" in out
+    assert f"{cache_dir / 'trash'} currently uses" in out
 
 
 def test_extension_mismatch_rename_and_redundant_copy_delete(gdrive_cache, temp_cache):
@@ -311,6 +317,7 @@ def test_interactive_mode_sampling_only_for_unlinks_and_respects_cancel(gdrive_c
     assert all(p.exists() for p in orphans)
     out = capsys.readouterr().out
     assert "Okay. Will skip then!" in out
+    assert f"{cache_dir / 'trash'} currently uses" in out
     assert "backup --delete-beyond" in out
 
 
