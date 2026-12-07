@@ -1,5 +1,5 @@
 #!/bin/python3
-"""Memory-bounded parallel Map-Reduce CountVectorizer drop-in for training.
+"""Memory-bounded parallel Map-Reduce CountVectorizer drop-in for efficient SKLearn model training.
 
 Designed for large pre-normalized text corpora (such as extracted PDFs/EPUBs)
 where scikit-learn's single-threaded CountVectorizer is both CPU-bound and
@@ -8,12 +8,11 @@ pruning by `min_df`).
 
 Architecture
 ------------
-1. Deduplicate identical documents (weighted by multiplicity) without copying
-   string contents.
+1. Deduplicate identical documents (weighted by multiplicity) without copying.
 2. Pass 1 (Map-Reduce DF counting):
    - Spawns lightweight worker subprocesses (`~25 MB` RSS each, importing only
      stdlib + `numpy` — never re-importing the caller's `__main__` script or
-     copying parent text memory).
+     copying parent memory).
    - Streams small batches over per-worker UNIX `socketpair` connections using
      strict request-response backpressure (bounded IPC RAM, zero deadlock risk,
      dynamic load balancing across skewed document sizes).
@@ -21,7 +20,7 @@ Architecture
      100% of Pass 1 worker RAM is returned to the OS before Pass 2 begins.
    - Parent merges worker DF dicts one at a time, filters `stop_words`,
      single-character tokens, and `df < min_df`, sorts surviving terms
-     lexicographically, and releases the raw DF dict.
+     lexicographically, and frees the raw DF dict.
 3. Pass 2 (Map-Reduce CSR construction):
    - Fresh lightweight workers receive only the pruned `vocabulary_` and stream
      batches of unique documents to emit compact `int32` CSR chunks.
