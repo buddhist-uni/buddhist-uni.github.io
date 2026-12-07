@@ -271,49 +271,29 @@ class DriveCache:
         row = self.cursor.fetchone()
         return row
 
-    def _has_live_md5_sibling(self, checksum: str | None, exclude_id: str | None = None) -> bool:
+    @locked
+    def _has_live_md5_sibling(self, checksum: str, apart_from_gid: str) -> bool:
         """Returns True if another live row in drive_items shares the given md5 checksum."""
-        if not checksum:
-            return False
-        if exclude_id is not None:
-            self.cursor.execute(
-                "SELECT 1 FROM drive_items WHERE md5_checksum = ? AND id != ? LIMIT 1",
-                (checksum, exclude_id),
-            )
-        else:
-            self.cursor.execute(
-                "SELECT 1 FROM drive_items WHERE md5_checksum = ? LIMIT 1",
-                (checksum,),
-            )
+        assert checksum
+        self.cursor.execute(
+            "SELECT 1 FROM drive_items WHERE md5_checksum = ? AND id != ? LIMIT 1",
+            (checksum, apart_from_gid),
+        )
         return self.cursor.fetchone() is not None
 
-    def _row_to_cache_stub(self, row: sqlite3.Row, trashed: bool = False) -> Dict[str, Any]:
-        """Builds the minimal API-style dict needed by get_cache_path_for_file."""
-        stub: Dict[str, Any] = {
-            'id': row['id'],
-            'version': row['version'],
-            'md5Checksum': row['md5_checksum'],
-            'name': row['name'],
-            'mimeType': 'application/vnd.google-apps.shortcut' if row['shortcut_target'] else row['mime_type'],
-            'modifiedTime': row['modified_time'],
-            'trashed': trashed,
-        }
-        if trashed and 'trashed_time' in row.keys() and row['trashed_time']:
-            stub['trashedTime'] = row['trashed_time']
-        return stub
-
-    def _update_cached_file(self, existing_row: sqlite3.Row, new_file_stub: Dict[str, Any]):
+    @locked
+    def _update_cached_file(self, existing_item: Dict[str, Any], new_item: Dict[str, Any]):
         """Evicts or renames a cached file when its cache path changes."""
-        old_cache_path = self.get_cache_path_for_file(self._row_to_cache_stub(existing_row, trashed=False))
+        old_cache_path = self.get_cache_path_for_file(existing_item)
         if not old_cache_path or not old_cache_path.is_file():
             return
-        new_cache_path = self.get_cache_path_for_file(new_file_stub)
+        new_cache_path = self.get_cache_path_for_file(new_item)
         if old_cache_path == new_cache_path:
             return
-        old_checksum = existing_row['md5_checksum']
-        if self._has_live_md5_sibling(old_checksum, exclude_id=existing_row['id']):
+        old_checksum = existing_item.get('md5Checksum')
+        if old_checksum and self._has_live_md5_sibling(old_checksum, apart_from_gid=existing_item['id']):
             return
-        same_content = bool(old_checksum) and old_checksum == new_file_stub.get('md5Checksum')
+        same_content = bool(old_checksum) and old_checksum == new_item.get('md5Checksum')
         if same_content and new_cache_path:
             if new_cache_path.exists():
                 old_cache_path.unlink()
@@ -323,34 +303,36 @@ class DriveCache:
         else:
             old_cache_path.unlink()
 
-    def _move_cached_file_to_trash(self, live_row: sqlite3.Row, trashed_stub: Dict[str, Any]):
+    @locked
+    def _move_cached_file_to_trash(self, live_item: Dict[str, Any], trashed_item: Dict[str, Any]):
         """Moves a cached file into the trash subfolder unless a live sibling shares its md5."""
-        before_cache_path = self.get_cache_path_for_file(self._row_to_cache_stub(live_row, trashed=False))
+        before_cache_path = self.get_cache_path_for_file(live_item)
         if not before_cache_path or not before_cache_path.is_file():
             return
-        if self._has_live_md5_sibling(live_row['md5_checksum'], exclude_id=live_row['id']):
+        checksum = live_item.get('md5Checksum')
+        if checksum and self._has_live_md5_sibling(checksum, apart_from_gid=live_item['id']):
             return
-        new_cache_path = self.get_cache_path_for_file(trashed_stub)
+        new_cache_path = self.get_cache_path_for_file(trashed_item)
         if not new_cache_path or new_cache_path == before_cache_path:
             return
         new_cache_path.parent.mkdir(parents=True, exist_ok=True)
         before_cache_path.rename(new_cache_path)
 
-    def _restore_cached_file_from_trash(self, trashed_row: sqlite3.Row, live_stub: Dict[str, Any]):
+    def _restore_cached_file_from_trash(self, trashed_item: Dict[str, Any], live_item: Dict[str, Any]):
         """Moves a cached file back out of trash if its content still matches."""
-        old_trash_path = self.get_cache_path_for_file(self._row_to_cache_stub(trashed_row, trashed=True))
+        old_trash_path = self.get_cache_path_for_file(trashed_item)
         if not old_trash_path or not old_trash_path.is_file():
             return
-        new_cache_path = self.get_cache_path_for_file(live_stub)
+        new_cache_path = self.get_cache_path_for_file(live_item)
         if not new_cache_path or new_cache_path == old_trash_path:
             return
-        old_checksum = trashed_row['md5_checksum']
+        old_checksum = trashed_item.get('md5Checksum')
         same_content = (
-            (bool(old_checksum) and old_checksum == live_stub.get('md5Checksum'))
+            (bool(old_checksum) and old_checksum == live_item.get('md5Checksum'))
             or (
                 not old_checksum
-                and trashed_row['mime_type'] in ('application/vnd.google-apps.document', 'application/vnd.google-apps.spreadsheet')
-                and int(trashed_row['version']) == int(live_stub['version'])
+                and trashed_item['mimeType'] in ('application/vnd.google-apps.document', 'application/vnd.google-apps.spreadsheet')
+                and int(trashed_item['version']) == int(live_item['version'])
             )
         )
         if same_content and not new_cache_path.exists():
@@ -380,30 +362,13 @@ class DriveCache:
             new_version = int(item_data['version'])
             new_checksum = item_data.get('md5Checksum')
             is_trashed = bool(item_data['trashed'])
-            new_file_stub = {
-                'id': file_id,
-                'version': new_version,
-                'md5Checksum': new_checksum,
-                'name': item_data['name'],
-                'mimeType': 'application/vnd.google-apps.shortcut' if shortcut else mime_type,
-                'modifiedTime': item_data['modifiedTime'],
-                'trashed': is_trashed,
-            }
 
             existing_live = None
             existing_trashed = None
             if isinstance(self.file_cache_dir, Path):
-                self.cursor.execute(
-                    "SELECT id, version, md5_checksum, name, mime_type, shortcut_target, modified_time FROM drive_items WHERE id = ?",
-                    (file_id,),
-                )
-                existing_live = self.cursor.fetchone()
+                existing_live = self.get_item(file_id)
                 if not is_trashed:
-                    self.cursor.execute(
-                        "SELECT id, version, md5_checksum, name, mime_type, shortcut_target, modified_time, trashed_time FROM trashed_drive_items WHERE id = ?",
-                        (file_id,),
-                    )
-                    existing_trashed = self.cursor.fetchone()
+                    existing_trashed = self.get_trashed_item(file_id)
 
             table = 'drive_items'
             if is_trashed:
@@ -440,12 +405,12 @@ class DriveCache:
             if isinstance(self.file_cache_dir, Path):
                 if is_trashed:
                     if existing_live:
-                        self._move_cached_file_to_trash(existing_live, new_file_stub)
+                        self._move_cached_file_to_trash(existing_live, item_data)
                 else:
                     if existing_trashed:
-                        self._restore_cached_file_from_trash(existing_trashed, new_file_stub)
+                        self._restore_cached_file_from_trash(existing_trashed, item_data)
                     if existing_live and new_version > int(existing_live['version']):
-                        self._update_cached_file(existing_live, new_file_stub)
+                        self._update_cached_file(existing_live, item_data)
         except KeyError as e:
             print(f"Missing expected key {e} in item data: {item_data}")
 
@@ -552,6 +517,7 @@ class DriveCache:
     # Cache read functions
     ######
     
+    @locked
     def row_dict_to_api_dict(self, table_row: Dict[str, Any]) -> Dict[str, Any]:
         """Takes a 'SELECT * FROM drive_items' row as a dict and converts it
         back to the Google Drive API structure"""
@@ -972,19 +938,13 @@ class DriveCache:
     def _move_to_trash(self, file_id: str, trashed_time: str | None = None) -> Dict[str, Any]:
         # If we get a removal event from the API for a file already in the trash,
         # only add the timestamp to the trash table if the item had a NULL trashed time before.
-        self.cursor.execute(
-            "SELECT id, version, md5_checksum, name, mime_type, shortcut_target, modified_time, trashed_time FROM trashed_drive_items WHERE id = ?",
-            (file_id,),
-        )
-        row = self.cursor.fetchone()
-        if row:
-            if trashed_time and row['trashed_time'] is None:
-                old_trash_path = self.get_cache_path_for_file(self._row_to_cache_stub(row, trashed=True))
+        trashed_item = self.get_trashed_item(file_id)
+        if trashed_item:
+            if trashed_time and not trashed_item.get('trashedTime'):
+                old_trash_path = self.get_cache_path_for_file(trashed_item)
                 self.cursor.execute("UPDATE trashed_drive_items SET trashed_time = ? WHERE id = ?", (trashed_time, file_id))
                 if old_trash_path and old_trash_path.is_file():
-                    new_stub = self._row_to_cache_stub(row, trashed=True)
-                    new_stub['trashedTime'] = trashed_time
-                    new_trash_path = self.get_cache_path_for_file(new_stub)
+                    new_trash_path = self.get_cache_path_for_file({**trashed_item, 'trashedTime': trashed_time})
                     if new_trash_path and new_trash_path != old_trash_path and not new_trash_path.exists():
                         new_trash_path.parent.mkdir(parents=True, exist_ok=True)
                         old_trash_path.rename(new_trash_path)
@@ -1014,7 +974,9 @@ class DriveCache:
             file['trashedTime'] = trashed_time
         file['trashed'] = True
         if isinstance(self.file_cache_dir, Path):
-            self._move_cached_file_to_trash(copied_row, file)
+            live_file = {**file, 'trashed': False}
+            live_file.pop('trashedTime', None)
+            self._move_cached_file_to_trash(live_file, file)
         return file
 
     def move_file(self, file_id: str, folder: str, previous_parents=None, verbose=True):
@@ -1042,18 +1004,10 @@ class DriveCache:
     def rename_file(self, file_id: str, new_name: str):
         gdrive_base.rename_file(file_id, new_name)
         with self._lock:
-            existing = None
-            if isinstance(self.file_cache_dir, Path):
-                self.cursor.execute(
-                    "SELECT id, version, md5_checksum, name, mime_type, shortcut_target, modified_time FROM drive_items WHERE id = ?",
-                    (file_id,),
-                )
-                existing = self.cursor.fetchone()
+            existing = self.get_item(file_id) if isinstance(self.file_cache_dir, Path) else None
             self.cursor.execute("UPDATE drive_items SET name = ? WHERE id = ?", (new_name, file_id))
             if existing:
-                new_stub = self._row_to_cache_stub(existing, trashed=False)
-                new_stub['name'] = new_name
-                self._update_cached_file(existing, new_stub)
+                self._update_cached_file(existing, {**existing, 'name': new_name})
             self.conn.commit()
     
     def write_property(self, file_id: str, prop_name: str, prop_val: str | None):
