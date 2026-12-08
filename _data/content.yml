@@ -36,3 +36,4 @@ scmm: 1.08 # similar category multiplier
 fcmm: 1.2 # featured content multiplier
 tsmm: 0.5 # two star content multiplier
 ctmm: 0.5 # downweight canon book tag matches
+rpms: 1.0 # rare tag pair match score: the most it adds, for a pair only these two works share

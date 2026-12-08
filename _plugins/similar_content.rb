@@ -9,6 +9,8 @@ module Jekyll
     @@content = nil
     @@content_for_tag = nil
     @@canon_tags = nil
+    @@pair_counts = nil
+    @@pair_tags = nil
 
     def dataInit(v)
       puts "Prefetching data for similar_content footer..."
@@ -43,7 +45,21 @@ module Jekyll
             @@content_for_tag[tag] << c
         end
       end
+      # How many works have each pair of tags, to tell rare pairs from common ones
+      @@pair_counts = Hash.new(0)
+      @@pair_tags = {}
+      for c in @@content
+        @@pair_tags[c['path']] = pairTags(c)
+        for pair in @@pair_tags[c['path']].combination(2)
+          @@pair_counts[pair] += 1
+        end
+      end
       puts "Done prefetching"
+    end
+
+    # A work's tags and course, sorted so that each pair has one spelling
+    def pairTags(c)
+      return ((c['tags'] || []) + [c['course']]).compact.uniq.sort
     end
 
     def getCandidates(v, include_content, include_content_book_tags)
@@ -115,6 +131,7 @@ module Jekyll
         end
         include_content = v["include_content"].to_liquid.to_h
         include_content_book_tags = getBookTags(v, include_content)
+        include_pair_tags = pairTags(include_content)
         for candidate in getCandidates(v, include_content, include_content_book_tags)
             if candidate['path'] == include_content['path'] then
                 next
@@ -202,6 +219,14 @@ module Jekyll
                         score += @@config["aams"]
                     end
                 end
+            end
+            # Sharing a pair of tags that few other works share says more
+            # than sharing a pair that many works have, e.g. "an" and "path"
+            shared = include_pair_tags & @@pair_tags[candidate['path']]
+            if shared.size > 1 then
+                # Full score when only these two works have the pair, half when four do...
+                rarest = [shared.combination(2).map { |pair| @@pair_counts[pair] }.min, 2].max
+                score += @@config["rpms"] * 2.0 / rarest
             end
             if include_content["category"] == candidate["category"] then
                 score *= @@config["ccmm"]
