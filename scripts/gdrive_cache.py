@@ -9,9 +9,13 @@ from mimetypes import guess_extension
 from pathlib import Path
 from typing import Callable, Optional
 from tqdm import tqdm
+import os
+import shlex
+import subprocess
 import sys
-import gdrive
+import tempfile
 import shutil
+import yaml
 from strutils import (
   md5,
   prompt,
@@ -557,6 +561,215 @@ def backup_main(from_level: int=0, new_max_level: int | None=None, parallelism: 
     run_backup_level(level, parallelism=parallelism)
   print(f"All files with priority <= {max_level} are now saved locally!")
 
+def confirm_and_delete(
+  items: list,
+  get_path: Callable,
+  format_item: Callable,
+  space_to_be_freed: int,
+  space_not_to_be_freed: int,
+  dry_run: bool = False,
+  yes: bool = False,
+):
+  print(f"We've identified {len(items)} local files to delete")
+  if dry_run or yes or len(items) <= 15:
+    for item in items:
+      print(f"  {format_item(item)}")
+  else:
+    while prompt("Would you like to see a random selection of the files we will delete?"):
+      for item in random.sample(items, 10):
+        print(f"  {format_item(item)}")
+  print(f"We expect that {format_size(space_to_be_freed)} will be freed and {format_size(space_not_to_be_freed)} will still be used by the cache.")
+  if dry_run:
+    return
+  if not yes and not prompt(f"Would you like to continue to delete these {len(items)} files?"):
+    print("Okay. Will skip then!")
+    return
+  for item in tqdm(items, unit='f', desc="rm "):
+    path = get_path(item)
+    assert path
+    path.unlink()
+  print(f"Finished! {format_size(space_to_be_freed)} has been freed from your local cache")
+
+HEX_CHARS = frozenset("0123456789abcdef")
+EXPORTABLE_GOOGLE_MIMES = (
+  'application/vnd.google-apps.document',
+  'application/vnd.google-apps.spreadsheet',
+)
+
+def _active_hash_for_item(item: dict) -> str | None:
+  if item['mimeType'] in EXPORTABLE_GOOGLE_MIMES:
+    return md5(item['id'] + str(item['version']))
+  return item.get('md5Checksum')
+
+def _extract_cache_hash(bucket: Path, path: Path) -> str | None:
+  if path.parent != bucket or path.suffix == '.part':
+    return None
+  prefix = path.name[:30]
+  if len(prefix) == 30 and (len(path.name) == 30 or path.name[30] == '.') and set(prefix) <= HEX_CHARS:
+    return bucket.name + prefix
+  return None
+
+def scan_cache_for_cleanup(cache=None) -> tuple[list[tuple[Path, Path]], list[tuple[Path, Path]], list[Path], int, int, int]:
+  """Scans active hex-bucket dirs against drive_items and trashed_drive_items.
+
+  Returns (to_rename, to_trash, to_delete, delete_bytes, trash_bytes, live_bytes).
+  """
+  cache = cache or gdrive.gcache
+  assert isinstance(cache.file_cache_dir, Path)
+  with cache._lock:
+    live_rows = cache.cursor.execute(
+      """
+      SELECT id, version, name, mime_type AS mimeType, md5_checksum AS md5Checksum
+      FROM drive_items
+      WHERE shortcut_target IS NULL
+        AND (md5_checksum IS NOT NULL OR mime_type IN (?, ?));
+      """,
+      EXPORTABLE_GOOGLE_MIMES,
+    ).fetchall()
+    trashed_rows = cache.cursor.execute(
+      """
+      SELECT id, version, name, mime_type AS mimeType, modified_time AS modifiedTime,
+             trashed_time AS trashedTime, md5_checksum AS md5Checksum, 1 AS trashed
+      FROM trashed_drive_items
+      WHERE shortcut_target IS NULL
+        AND (md5_checksum IS NOT NULL OR mime_type IN (?, ?))
+      ORDER BY COALESCE(trashed_time, modified_time) DESC;
+      """,
+      EXPORTABLE_GOOGLE_MIMES,
+    ).fetchall()
+
+  live_paths: set[Path] = set()
+  live_by_hash: dict[str, list[Path]] = {}
+  live_by_bucket: dict[str, list[Path]] = {}
+  for row in live_rows:
+    item = dict(row)
+    if (path := cache.get_cache_path_for_file(item)) is not None:
+      live_paths.add(path)
+      live_by_bucket.setdefault(path.relative_to(cache.file_cache_dir).parts[0], []).append(path)
+      if h := _active_hash_for_item(item):
+        live_by_hash.setdefault(h, []).append(path)
+
+  trashed_by_hash: dict[str, Path] = {}
+  for row in trashed_rows:
+    item = dict(row)
+    if (h := _active_hash_for_item(item)) and h not in trashed_by_hash:
+      if (path := cache.get_cache_path_for_file(item)) is not None:
+        trashed_by_hash[h] = path
+
+  to_rename: list[tuple[Path, Path]] = []
+  to_trash: list[tuple[Path, Path]] = []
+  to_delete: list[Path] = []
+  claimed_targets: set[Path] = set()
+  claimed_trash_hashes: set[str] = set()
+  delete_bytes = trash_bytes = live_bytes = 0
+  resolved_cache_dir = cache.file_cache_dir.resolve()
+
+  for bucket in cache.file_cache_dir.iterdir():
+    if not (bucket.is_dir() and len(bucket.name) == 2 and set(bucket.name) <= HEX_CHARS):
+      continue
+    thumb_dir = bucket / '.sh_thumbnails'
+    valid_thumb_stems: set[str] | None = None
+    if thumb_dir.is_dir():
+      valid_thumb_stems = set()
+      for lp in live_by_bucket.get(bucket.name, ()):
+        resolved_lp = resolved_cache_dir / lp.relative_to(cache.file_cache_dir)
+        valid_thumb_stems.add(md5(f"file://{resolved_lp}"))
+        valid_thumb_stems.add(md5(lp.name))
+    for path in bucket.rglob('*'):
+      if path.is_dir():
+        continue
+      size = path.lstat().st_size
+      if valid_thumb_stems is not None and thumb_dir in path.parents:
+        if path.suffix == '.png' and path.stem in valid_thumb_stems:
+          live_bytes += size
+        else:
+          to_delete.append(path)
+          delete_bytes += size
+        continue
+      if path in live_paths:
+        live_bytes += size
+        continue
+      hashval = _extract_cache_hash(bucket, path)
+      if hashval and hashval in live_by_hash:
+        target = next((t for t in live_by_hash[hashval] if not t.exists() and t not in claimed_targets), None)
+        if target:
+          to_rename.append((path, target))
+          claimed_targets.add(target)
+          live_bytes += size
+          continue
+      elif hashval and hashval in trashed_by_hash and hashval not in claimed_trash_hashes:
+        target = trashed_by_hash[hashval]
+        if target.exists():
+          same = target.is_file() and target.lstat().st_size == size and (md5(target) == hashval or target.read_bytes() == path.read_bytes())
+          target = None if same else target.with_stem(f"{target.stem}_{hashval[:8]}")
+        elif target in claimed_targets:
+          target = target.with_stem(f"{target.stem}_{hashval[:8]}")
+        if target and not target.exists() and target not in claimed_targets:
+          to_trash.append((path, target))
+          claimed_targets.add(target)
+          claimed_trash_hashes.add(hashval)
+          trash_bytes += size
+          continue
+      to_delete.append(path)
+      delete_bytes += size
+
+  return to_rename, to_trash, to_delete, delete_bytes, trash_bytes, live_bytes
+
+def _move_cache_files(moves: list[tuple[Path, Path]], confirm_msg: str, dry_run: bool, yes: bool) -> bool:
+  if dry_run or (not yes and not prompt(confirm_msg)):
+    if not dry_run:
+      print("Okay. Will skip then!")
+    return False
+  for src, dst in tqdm(moves, unit='f', desc="mv "):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src.rename(dst)
+  return True
+
+def _print_clean_footer(cache):
+  trash_dir = cache.file_cache_dir / 'trash'
+  if trash_dir.is_dir():
+    trash_size = sum(p.lstat().st_size for p in trash_dir.rglob('*') if not p.is_dir())
+    if trash_size:
+      print(f"Note: {trash_dir} currently uses {format_size(trash_size)}; empty it manually to reclaim that space.")
+  print("Tip: Need to free up more space? Run 'gdrive_cache.py backup --delete-beyond <level>'.")
+
+def clean_dangling_files(dry_run: bool = False, yes: bool = False, cache=None):
+  cache = cache or gdrive.gcache
+  with yaspin(text="Scanning cache for dangling files..."):
+    to_rename, to_trash, to_delete, delete_bytes, trash_bytes, live_bytes = scan_cache_for_cleanup(cache)
+
+  if not (to_rename or to_trash or to_delete):
+    print(f"No dangling files found in the local cache ({format_size(live_bytes)} in use).")
+    print("Nothing to do.")
+    _print_clean_footer(cache)
+    return
+
+  if to_rename:
+    print(f"Found {len(to_rename)} cached files with outdated extensions to rename.")
+    if _move_cache_files(to_rename, f"Rename these {len(to_rename)} files to match current DB filenames?", dry_run, yes):
+      print(f"Renamed {len(to_rename)} files.")
+
+  if to_trash:
+    trash_dir = cache.file_cache_dir / 'trash'
+    print(f"Found {len(to_trash)} trashed files still in the active cache ({format_size(trash_bytes)}) to move to {trash_dir}.")
+    if _move_cache_files(to_trash, f"Move these {len(to_trash)} files to trash?", dry_run, yes):
+      print(f"Moved {len(to_trash)} files ({format_size(trash_bytes)}) to {trash_dir}.")
+
+  if to_delete:
+    confirm_and_delete(
+      items=to_delete,
+      get_path=lambda p: p,
+      format_item=lambda p: f"{p.relative_to(cache.file_cache_dir)} ({format_size(p.lstat().st_size)})",
+      space_to_be_freed=delete_bytes,
+      space_not_to_be_freed=live_bytes,
+      dry_run=dry_run,
+      yes=yes,
+    )
+
+  if dry_run:
+    print("Dry run: no files were modified or deleted.")
+  _print_clean_footer(cache)
+
 def clear_cache_beyond_level(delete_beyond: int=100):
   file_md5s_seen_already = set()
   file_md5s_seen_already.add(None)
@@ -593,37 +806,96 @@ def clear_cache_beyond_level(delete_beyond: int=100):
   if len(files_to_delete) == 0:
     print(f"The cache contains no files beyond level {delete_beyond} already.")
     print("Nothing to do.")
+    print("Tip: You can also run 'gdrive_cache.py clean' to clean up dangling cache files and potentially free up more space.")
     return
-  print(f"We've identified {len(files_to_delete)} local files to delete")
   pname_cache = dict()
-  def printfile(file):
-      if file['parent_id'] not in pname_cache:
-        parent = gdrive.gcache.get_item(file['parent_id'])
-        if parent:
-          pname_cache[file['parent_id']] = parent['name']
-        else:
-          pname_cache[file['parent_id']] = "[[Unknown Folder]]"
-      print(f"  \'{file['name']}\' in \'{pname_cache[file['parent_id']]}\'")
-  if len(files_to_delete) > 15:
-    while prompt("Would you like to see a random selection of the files we will delete?"):
-      selection = random.sample(files_to_delete, 10)
-      for file in selection:
-        printfile(file)
-  else:
-    for file in files_to_delete:
-      printfile(file)
-  print(f"We expect that {format_size(space_to_be_freed)} will be freed and {format_size(space_not_to_be_freed)} will still be used by the cache.")
-  if not prompt(f"Would you like to continue to delete these {len(files_to_delete)} files?"):
-    print("Okay. Will skip then!")
-    return
-  for file in tqdm(files_to_delete, unit='f', desc="rm "):
-    path = gdrive.gcache.get_cache_path_for_file(file)
-    assert path
-    path.unlink()
-  print(f"Finished! {format_size(space_to_be_freed)} has been freed from your local cache")
+  def format_file(file):
+    if file['parent_id'] not in pname_cache:
+      parent = gdrive.gcache.get_item(file['parent_id'])
+      if parent:
+        pname_cache[file['parent_id']] = parent['name']
+      else:
+        pname_cache[file['parent_id']] = "[[Unknown Folder]]"
+    return f"'{file['name']}' in '{pname_cache[file['parent_id']]}'"
+  confirm_and_delete(
+    items=files_to_delete,
+    get_path=gdrive.gcache.get_cache_path_for_file,
+    format_item=format_file,
+    space_to_be_freed=space_to_be_freed,
+    space_not_to_be_freed=space_not_to_be_freed,
+  )
+  print("Tip: You can also run 'gdrive_cache.py clean' to clean up dangling cache files and potentially free up more space.")
 
-def print_backup_levels_list(statistics: bool=False):
+def _open_level_in_editor(level: BackupLevel, saved_files: list[tuple[dict, Path, int]]) -> Path | None:
+  if level.finder is None:
+    print(f"Level {level.level} ({level.name}) is a breakpoint and adds no files of its own.")
+    return None
+  if not saved_files:
+    print(f"Level {level.level} ({level.name}) has 0 cached files unique to it.")
+    return None
+  total_size = sum(size for _, _, size in saved_files)
+  entries = []
+  for file, local_path, size in saved_files:
+    parent_id = file.get('parent_id') or (file.get('parents') or [None])[0]
+    entries.append({
+      'folder': gdrive.folderid_to_course_string(parent_id) if parent_id else "",
+      'name': file['name'],
+      'size': format_size(size),
+      'bytes': size,
+      'path': str(local_path),
+    })
+  entries.sort(key=lambda e: (-e['bytes'], e['folder'].lower(), e['name'].lower()))
+  with tempfile.NamedTemporaryFile(
+    mode='w',
+    encoding='utf-8',
+    prefix=f"gdrive_cache_lvl{level.level}_",
+    suffix='.yaml',
+    delete=False,
+  ) as tmp:
+    tmp.write(
+      f"# Level {level.level} ({level.name}) — {len(entries)} cached files unique to this level ({format_size(total_size)})\n"
+    )
+    yaml.safe_dump(entries, tmp, sort_keys=False, allow_unicode=True)
+    tmp_path = Path(tmp.name)
+  print(f"Saved {len(saved_files)} files ({format_size(total_size)}) to {tmp_path}")
+  editor = shlex.split(os.environ.get('EDITOR') or 'vim')
+  subprocess.run([*editor, str(tmp_path)])
+  return tmp_path
+
+def list_level_files(target_level: int, cache=None, backup_levels=None):
+  cache = cache or gdrive.gcache
+  backup_levels = BACKUP_LEVELS if backup_levels is None else backup_levels
+  if target_level not in backup_levels:
+    valid = ", ".join(str(lvl) for lvl, bl in backup_levels.items() if bl.finder)
+    print(f"No backup level {target_level}. Valid levels: {valid}", file=sys.stderr)
+    sys.exit(1)
+  target_bl = backup_levels[target_level]
+  if target_bl.finder is None:
+    print(f"Level {target_bl.level} ({target_bl.name}) is a breakpoint and adds no files of its own.")
+    return
+  seen_hashes = {None, ''}
+  saved_files: list[tuple[dict, Path, int]] = []
+  for lvl, bl in backup_levels.items():
+    if bl.finder is None:
+      continue
+    if lvl > target_level:
+      break
+    for file in bl.finder():
+      target_path = cache.get_cache_path_for_file(file)
+      if not target_path:
+        continue
+      file_hash = _active_hash_for_item(file)
+      if file_hash in seen_hashes:
+        continue
+      seen_hashes.add(file_hash)
+      if lvl == target_level and target_path.is_file():
+        saved_files.append((file, target_path, target_path.lstat().st_size))
+  _open_level_in_editor(target_bl, saved_files)
+
+def print_backup_levels_list(statistics: bool=False, cache=None, backup_levels=None):
   """`statistics` replaces the generic description with current fill level stats"""
+  cache = cache or gdrive.gcache
+  backup_levels = BACKUP_LEVELS if backup_levels is None else backup_levels
   print("\033[1mGoogle Drive Backup Levels\033[0m")
   print(
 """
@@ -634,16 +906,16 @@ The bold levels are semantic breakpoints which add no content themselves. You're
 The current backup levels are as follows:
 """
   )
-  seen_file_md5s = set()
-  seen_file_md5s.add(None)
+  seen_hashes = {None, ''}
   cum_sum_size = 0
   cum_sum_dl_size = 0
+  saved_by_level: dict[int, list[tuple[dict, Path, int]]] = {}
 
   if statistics:
     print(f"\033[4m  Lvl: {'Level Name':<16}{'This Level':^27} {'Cummulative':^27}\033[0m")
   else:
     print(f"\033[4m  Lvl: {'Level Name':<16}{'Est. Size':>9} - {'Description'}\033[0m")
-  for lvl, bl in BACKUP_LEVELS.items():
+  for lvl, bl in backup_levels.items():
     if bl.finder is None:
       print(f"\033[1m  {lvl:3d}: {'^'+bl.name+'^':<16}{"\"" if (bl.level or statistics) else "0 B":^9} - {bl.description if not statistics else ''}\033[0m")
     else:
@@ -652,20 +924,28 @@ The current backup levels are as follows:
       this_level_overlap_size = 0
       this_level_overlap_dl_size = 0
       this_level_inc_dl_size = 0
+      level_saved: list[tuple[dict, Path, int]] = []
       while files:
         file = files.pop()
-        target_path = gdrive.gcache.get_cache_path_for_file(file)
+        target_path = cache.get_cache_path_for_file(file)
         if not target_path:
           continue
-        if file.get('md5Checksum') in seen_file_md5s:
-          this_level_overlap_size += file['size']
-          if statistics and target_path.exists():
-            this_level_overlap_dl_size += file['size']
+        file_hash = _active_hash_for_item(file)
+        is_cached = statistics and target_path.is_file()
+        cached_size = target_path.lstat().st_size if is_cached else 0
+        file_size = file.get('size') or cached_size
+        if file_hash in seen_hashes:
+          this_level_overlap_size += file_size
+          if is_cached:
+            this_level_overlap_dl_size += cached_size
         else:
-          this_level_inc_size += file['size']
-          seen_file_md5s.add(file['md5Checksum'])
-          if statistics and target_path.exists():
-            this_level_inc_dl_size += file['size']
+          this_level_inc_size += file_size
+          seen_hashes.add(file_hash)
+          if is_cached:
+            this_level_inc_dl_size += cached_size
+            level_saved.append((file, target_path, cached_size))
+      if statistics:
+        saved_by_level[lvl] = level_saved
       cum_sum_size += this_level_inc_size
       cum_sum_dl_size += this_level_inc_dl_size
       if statistics:
@@ -686,6 +966,21 @@ The current backup levels are as follows:
       else:
         description = f"{format_size(cum_sum_size):>9} - {bl.description}"
       print(f"  {lvl:3d}: {bl.name:<16}{description}")
+  if statistics:
+    print()
+    while True:
+      try:
+        raw = input("Enter a level # to inspect in $EDITOR (or blank to quit): ").strip()
+      except (EOFError, KeyboardInterrupt):
+        print()
+        break
+      if not raw or raw.lower() in ('q', 'quit'):
+        break
+      if not raw.isdigit() or int(raw) not in backup_levels:
+        print(f"Invalid level '{raw}'. Enter a level number from the table above.")
+        continue
+      lvl = int(raw)
+      _open_level_in_editor(backup_levels[lvl], saved_by_level.get(lvl, []))
 
 if __name__ == "__main__":
     import argparse
@@ -703,6 +998,13 @@ if __name__ == "__main__":
         return ivalue
 
     levels = subparsers.add_parser("levels", help="Print information about the backup levels")
+    levels.add_argument(
+      'level',
+      nargs='?',
+      type=backup_level,
+      default=None,
+      help="List cached files saved at this specific level (and not before)",
+    )
     levels.add_argument(
       '--stats',
       action="store_true",
@@ -779,6 +1081,21 @@ if __name__ == "__main__":
       help="Don't assume the existing cache files are good",
     )
 
+    clean = subparsers.add_parser("clean", help="Clean up dangling cache files no longer referenced in the DB")
+    clean_mode = clean.add_mutually_exclusive_group()
+    clean_mode.add_argument(
+      "--dry-run", "-n",
+      action="store_true",
+      default=False,
+      help="Report what would be moved or deleted without modifying anything",
+    )
+    clean_mode.add_argument(
+      "--yes", "-y",
+      action="store_true",
+      default=False,
+      help="Perform moves and deletions without prompting for confirmation",
+    )
+
     args = parser.parse_args()
 
     if not gdrive.gcache.file_cache_dir:
@@ -786,6 +1103,9 @@ if __name__ == "__main__":
 
     if args.command == "sideload":
       sideload_main(args.files, args.parent_folder, move=(not args.copy), recurse=args.recursive, check=args.replace)
+      sys.exit(0)
+    if args.command == "clean":
+      clean_dangling_files(dry_run=args.dry_run, yes=args.yes)
       sys.exit(0)
     
     with yaspin(text="Loading website data..."):
@@ -800,7 +1120,10 @@ if __name__ == "__main__":
           )
     
     if args.command == "levels":
-      print_backup_levels_list(statistics=args.stats)
+      if args.level is not None:
+        list_level_files(args.level)
+      else:
+        print_backup_levels_list(statistics=args.stats)
     elif args.command == "backup":
       if args.min_free_space:
         MIN_FREE_SPACE = args.min_free_space * 1024 * 1024 * 1024

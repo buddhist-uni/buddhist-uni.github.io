@@ -1586,12 +1586,29 @@ class GDriveApp(QMainWindow):
         if len(file_datas) > 1:
             copy_ids_action = menu.addAction("Copy &IDs")
             move_action = menu.addAction("&Move files...")
-            
+            download_action = None
+            uncache_action = None
+            uncached_files: list[dict[str, Any]] = []
+            cached_files: list[dict[str, Any]] = []
+            if not any(f.get('mimeType') == 'application/vnd.google-apps.folder' for f in file_datas):
+                uncached_files = [f for f in file_datas if self.get_cache_status_for_file(f) == 'uncached']
+                cached_files = [f for f in file_datas if self.get_cache_status_for_file(f) == 'cached']
+                if uncached_files:
+                    download_action = menu.addAction("&Download all to cache")
+                if cached_files:
+                    uncache_action = menu.addAction("Remove all from cache")
+
             action = menu.exec(global_pos)
+            if not action:
+                return
             if action == copy_ids_action:
                 QApplication.clipboard().setText(json.dumps([f['id'] for f in file_datas]))
             elif action == move_action:
                 self.move_files(file_datas)
+            elif action == download_action:
+                self.download_files(uncached_files)
+            elif action == uncache_action:
+                self.uncache_files(cached_files)
             return
 
         # Single item
@@ -1653,24 +1670,46 @@ class GDriveApp(QMainWindow):
         elif action == suggest_folder_action:
             self.suggest_folder(file_data)
         elif action == download_action:
-            assert self.gcache
-            self.queue_gdrive_action(DownloadAction(self.gcache, file_data))
+            self.download_files([file_data])
         elif action == uncache_action:
-            assert self.gcache
-            cache_path = self.gcache.get_cache_path_for_file(file_data)
-            if cache_path and cache_path.exists():
-                if cache_path.stat().st_size > 50000000:
-                    size_mb = cache_path.stat().st_size / 1024 / 1024
-                    reply = QMessageBox.question(
-                        self, "Confirm Delete",
-                        f"This file is {size_mb:.1f} MB. Are you sure you want to remove it from the cache?",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No
-                    )
-                    if reply != QMessageBox.StandardButton.Yes:
-                        return
-                cache_path.unlink()
-                self.refresh()
+            self.uncache_files([file_data])
+
+    def _confirm_large_cache_op(self, count: int, total_size: int, title: str, action_phrase: str) -> bool:
+        if total_size <= 50000000:
+            return True
+        size_mb = total_size / 1024 / 1024
+        if count == 1:
+            msg = f"This file is {size_mb:.1f} MB. Are you sure you want to {action_phrase.format('it')}?"
+        else:
+            msg = f"These {count} files total {size_mb:.1f} MB. Are you sure you want to {action_phrase.format('them')}?"
+        reply = QMessageBox.question(
+            self, title, msg,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
+    def download_files(self, file_datas: list[dict[str, Any]]):
+        gcache = self.gcache
+        assert gcache
+        total_size = sum(int(f.get('size') or 0) for f in file_datas)
+        if not self._confirm_large_cache_op(len(file_datas), total_size, "Confirm Download", "download {} to the cache"):
+            return
+        for file_data in file_datas:
+            self.queue_gdrive_action(DownloadAction(gcache, file_data))
+
+    def uncache_files(self, file_datas: list[dict[str, Any]]):
+        gcache = self.gcache
+        assert gcache
+        paths = {p for f in file_datas if (p := gcache.get_cache_path_for_file(f)) and p.exists()}
+        if not paths:
+            return
+        total_size = sum(p.stat().st_size for p in paths)
+        if not self._confirm_large_cache_op(len(paths), total_size, "Confirm Delete", "remove {} from the cache"):
+            return
+        for p in paths:
+            p.unlink(missing_ok=True)
+        self.refresh()
     def suggest_folder(self, file_data: Dict[str, Any]):
         loading_dialog = PredictTagLoadingDialog(self, text="Predicting folder tag...")
         

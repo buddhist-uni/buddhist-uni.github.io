@@ -640,7 +640,14 @@ def all_folders_with_name_by_course(folder_name: str, importer_type: str, unread
   with yaspin(text=f"Loading all {importer_type} folders..."):
     for folder in all_folders:
       parent = folder['parents'][0]
-      assert parent in unread_id_to_course_name_map, f"{gdrive_base.FOLDER_LINK_PREFIX}{parent} wasn't found in the predictable unread folders list"
+      if parent not in unread_id_to_course_name_map:
+        parent_item = gdrive.gcache.get_item(parent)
+        assert parent_item is not None, f"{gdrive_base.FOLDER_LINK_PREFIX}{parent} wasn't found in gcache"
+        assert 'unread' in parent_item['name'].lower(), f"{gdrive_base.FOLDER_LINK_PREFIX}{parent} ({parent_item['name']!r}) isn't an unread folder? Why does it have a \"{folder_name}\" subfolder?"
+        grandpa = parent_item['parent_id']
+        course_name = gdrive.get_course_for_folder(grandpa)
+        assert course_name, f"Couldn't find a course name for {gdrive_base.FOLDER_LINK_PREFIX}{grandpa} (parent of {gdrive_base.FOLDER_LINK_PREFIX}{parent})"
+        unread_id_to_course_name_map[parent] = course_name
       course_to_auto_folder[unread_id_to_course_name_map[parent]] = folder['id']
       auto_folder_to_course[folder['id']] = unread_id_to_course_name_map[parent]
   print(f"Got {len(course_to_auto_folder)} {importer_type} folders")
@@ -657,10 +664,16 @@ def get_or_create_autopdf_folder_for_course(
 ) -> str:
   if new_course not in course_to_autopdf_folder:
     if new_course not in course_name_to_unread_id_map:
-      course_name_to_unread_id_map[new_course] = gdrive.gcache.create_folder(
-        "Unread",
-        gdrive.get_gfolders_for_course(new_course)[1],
-      )
+      private_id = gdrive.get_gfolders_for_course(new_course)[1]
+      for subfolder in gdrive.gcache.get_subfolders(private_id, include_shortcuts=False):
+        if 'unread' in subfolder['name'].lower():
+          course_name_to_unread_id_map[new_course] = subfolder['id']
+          break
+      if new_course not in course_name_to_unread_id_map:
+        course_name_to_unread_id_map[new_course] = gdrive.gcache.create_folder(
+          "Unread",
+          private_id,
+        )
       unread_id_to_course_name_map[course_name_to_unread_id_map[new_course]] = new_course
     new_folder = gdrive.gcache.create_folder(
       folder_name,
@@ -672,10 +685,24 @@ def get_or_create_autopdf_folder_for_course(
     new_folder = course_to_autopdf_folder[new_course]
   return new_folder
 
-def resort_existing_link_docs():
+def resort_all():
+  unread_id_to_course_name_map, course_name_to_unread_id_map = get_all_predictable_unread_folders()
+  resort_existing_link_docs(unread_id_to_course_name_map=unread_id_to_course_name_map)
+  for pdf_type in BulkPDFType:
+    print(f"Resorting {pdf_type} PDFs...")
+    resort_existing_pdfs_of_type(
+      pdf_type,
+      unread_id_to_course_name_map=unread_id_to_course_name_map,
+      course_name_to_unread_id_map=course_name_to_unread_id_map,
+    )
+
+def resort_existing_link_docs(
+  unread_id_to_course_name_map: dict[str, str] | None = None,
+):
   # We don't use the unread id map here as the importers will call
   # gdrive.gcache.get_subfolders themselves.
-  unread_id_to_course_name_map, _ = get_all_predictable_unread_folders()
+  if unread_id_to_course_name_map is None:
+    unread_id_to_course_name_map, _ = get_all_predictable_unread_folders()
   for import_name, importer in ITEM_IMPORTERS:
     print(f"Resorting {import_name}...")
     _resort_link_docs_of_type(
@@ -695,32 +722,47 @@ def _resort_link_docs_of_type(
     import_name,
     unread_id_to_course_name_map,
   )
+  if not course_to_auto_folder:
+    print(f"Got 0 {import_name} to resort")
+    return
   drive_files_to_reconsider = gdrive.gcache.properties_sql_query(
     f"prop.key = 'url' AND file.parent_id IN ({','.join('?' * len(course_to_auto_folder))})",
     tuple(course_to_auto_folder.values()),
   )
   print(f"Got {len(drive_files_to_reconsider)} {import_name} to resort")
+  if not drive_files_to_reconsider:
+    return
   # Prime the importer's cache of auto_folder ids
   importer.unread_folderid_for_course.update(course_to_auto_folder)
   # Do the resorting
   importer.resort_docs(drive_files_to_reconsider, auto_folder_to_course)
 
-def resort_existing_pdfs_of_type(pdf_type: str):
+def resort_existing_pdfs_of_type(
+  pdf_type: str,
+  unread_id_to_course_name_map: dict[str, str] | None = None,
+  course_name_to_unread_id_map: dict[str, str] | None = None,
+):
   # get all folders of pdf_type
   importer = BulkPDFImporter(pdf_type)
   folder_name = importer.get_unread_subfolder_name()
-  unread_id_to_course_name_map, course_name_to_unread_id_map = get_all_predictable_unread_folders()
+  if unread_id_to_course_name_map is None or course_name_to_unread_id_map is None:
+    unread_id_to_course_name_map, course_name_to_unread_id_map = get_all_predictable_unread_folders()
   course_to_autopdf_folder, autopdf_folder_to_course = all_folders_with_name_by_course(
     folder_name,
     pdf_type,
     unread_id_to_course_name_map,
   )
+  if not course_to_autopdf_folder:
+    print(f"Got 0 {pdf_type} PDF files to resort")
+    return
   # get all PDFs with one of those parents
   drive_files_to_reconsider = gdrive.gcache.sql_query(
     f"mime_type='application/pdf' AND parent_id IN ({','.join('?' * len(course_to_autopdf_folder))})",
     tuple(course_to_autopdf_folder.values()),
   )
   print(f"Got {len(drive_files_to_reconsider)} PDF files to resort")
+  if not drive_files_to_reconsider:
+    return
 
   # Ensure we have their pickles
   print("Fetching their texts...")
@@ -736,6 +778,8 @@ def resort_existing_pdfs_of_type(pdf_type: str):
   # and move the ones that need to be moved
   print("Resorting...")
   folder_lock = threading.Lock()
+  moves = 0
+  moves_lock = threading.Lock()
   def _resort_one_pdf(drive_file):
     normalized_text_file = NORMALIZED_TEXT_FOLDER.joinpath(f"{drive_file['id']}.pkl")
     assert normalized_text_file.exists(), f"Couldn't find the normalized text for {gdrive.DRIVE_LINK.format(drive_file['id'])}"
@@ -769,7 +813,11 @@ def resort_existing_pdfs_of_type(pdf_type: str):
         drive_file['parents'],
         verbose=False,
       )
+      nonlocal moves
+      with moves_lock:
+        moves += 1
   graceful_threadmap(_resort_one_pdf, drive_files_to_reconsider, max_workers=8)
+  print(f"  Moved {moves}/{len(drive_files_to_reconsider)} {pdf_type} PDFs to new folders")
 
 if __name__ == "__main__":
   argparser = argparse.ArgumentParser(
@@ -800,15 +848,15 @@ These items can be:
     action='store_true',
     help="""Goes through all previously uploaded items and moves them
     if the new TagPredictor has changed its mind.
-    If --pdf-type is specified, it'll do those PDFs.
-    If no pdf-type is, then it'll resort the link docs.""",
+    If --pdf-type is specified, only resorts PDFs of that type.
+    Otherwise, resorts all link docs and all PDF types.""",
   )
   args = argparser.parse_args()
   if args.resort:
     if args.pdf_type:
       resort_existing_pdfs_of_type(args.pdf_type)
     else:
-      resort_existing_link_docs()
+      resort_all()
   raw_items = []
   if len(args.items):
     with yaspin(text="Parsing items..."):

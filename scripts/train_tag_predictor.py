@@ -14,6 +14,7 @@ from textwrap import dedent
 import time
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from executils import reclaim_memory
+from parallel_count_vectorizer import ParallelCountVectorizer
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -492,45 +493,32 @@ def save_all_drive_texts(parallelism=16, sample_size=None, min_size=0, max_size=
 
 
 class DataPoint():
+    """A single (item, tag) training entry holding up to two normalized texts:
+    `title_only` (so the classifier learns to classify title/filename-only inputs)
+    and `full_training_text` (body + weighted title, or '' if body is empty).
+    """
     __slots__ = (
-        'title',
-        'content',
+        'title_only',
+        'full_training_text',
         'tag',
         'confidence',
-        'title_weight',
-        '_normalized_content',
         'training_rows',
     )
 
     def __init__(
         self,
-        title=None,
-        content=None,
+        title_only=None,
+        full_training_text=None,
         tag=None,
         confidence=1.0,
-        title_weight=4,
     ) -> None:
-        self.title = title or ''
-        self.content = content or ''
+        self.title_only = title_only or ''
+        self.full_training_text = full_training_text or ''
         self.tag = tag
         self.confidence = confidence
-        self.title_weight = int(title_weight)
-        self._normalized_content = None
         self.training_rows = ()
 
-    def get_normalized_title(self):
-        return self.title
-
-    def get_normalized_content(self):
-        if self._normalized_content is not None:
-            return self._normalized_content
-        if not self.content:
-            self._normalized_content = ''
-        else:
-            self._normalized_content = self.content + self.title_weight * (' ' + self.title)
-        return self._normalized_content
-
-    def set_training_rows(self, title_row: int, content_row: int, indptr):
+    def set_training_rows(self, title_row: int, full_text_row: int, indptr):
         """Precomputes non-empty training rows and sample weights from the CSR matrix.
         
         In a CSR matrix, (indptr[r+1] - indptr[r]) gives the non-zero count (nnz),
@@ -541,16 +529,15 @@ class DataPoint():
             sample_weight = confidence * log(1 + vocab_word_count)
         """
         rows = []
-        for row_idx in (title_row, content_row):
+        for row_idx in (title_row, full_text_row):
             vocab_word_count = int(indptr[row_idx + 1] - indptr[row_idx])
             if vocab_word_count > 0:
                 rows.append((row_idx, self.confidence * math.log(1 + vocab_word_count)))
         self.training_rows = tuple(rows)
 
     def free_raw_text(self):
-        self.title = None
-        self.content = None
-        self._normalized_content = None
+        self.title_only = None
+        self.full_training_text = None
 
     def get_tag(self):
         return self.tag
@@ -599,14 +586,19 @@ class DataSource:
                 tags,
                 confidence,
             ))
+        title_only = title or ''
+        full_training_text = (
+            content + int(title_weight) * (' ' + title_only)
+            if content
+            else ''
+        )
         for tag in tags:
             self.data.append(
                 DataPoint(
-                    title=title,
-                    content=content,
+                    title_only=title_only,
+                    full_training_text=full_training_text,
                     tag=tag[0],
                     confidence=weight*tag[1],
-                    title_weight=title_weight,
                 )
             )
 
@@ -715,15 +707,14 @@ class GoogleDriveFilesDataSource(DataSource):
                     else self.unread_confidence,
                 normalize=False,
             )
+        reclaim_memory()
 
-class TqdmCountVectorizer(CountVectorizer):
-    def _count_vocab(self, raw_documents, fixed_vocab):
-        return super()._count_vocab(
-            tqdm(raw_documents),
-            fixed_vocab,
-        )
-
-def build_vectorizer(X_raw: list[str], stop_words: list[str], min_df: int) -> tuple[CountVectorizer, ArrayLike]:
+def build_vectorizer(
+    X_raw: list[str],
+    stop_words: list[str],
+    min_df: int,
+    max_workers: int | None = None,
+) -> tuple[CountVectorizer, ArrayLike]:
     print("  Hashing the input data...")
     hasher = hashlib.md5(usedforsecurity=False)
     for s in tqdm(chain(X_raw, stop_words), total=len(X_raw) + len(stop_words)):
@@ -746,34 +737,40 @@ def build_vectorizer(X_raw: list[str], stop_words: list[str], min_df: int) -> tu
         if X_file.exists():
             return (ret, joblib.load(X_file))
         print("  But transform miss :/ (Loading...)")
-        procer = TqdmCountVectorizer(
+        procer = ParallelCountVectorizer(
             lowercase=False,
             vocabulary=vocab,
             dtype=np.int32,
+            max_workers=max_workers,
         )
-        X_raw = procer.transform(X_raw)
-        joblib.dump(X_raw, X_file, compress=4)
-        return (ret, X_raw)
+        X_matrix = procer.transform(X_raw)
+        del procer
+        joblib.dump(X_matrix, X_file, compress=4)
+        reclaim_memory()
+        return (ret, X_matrix)
     print("  CountVectorizer cache miss (loading)...")
     if not RUN_RECENTLY:
         for fp in DATA_DIRECTORY.joinpath('vocab_cache').glob("*.pkl"):
             fp.unlink()
-    ret = TqdmCountVectorizer(
+    procer = ParallelCountVectorizer(
         lowercase=False, # already lowered
         stop_words=stop_words,
         min_df=min_df,
         dtype=np.int32,
+        max_workers=max_workers,
     )
-    # Takes about 9 minutes
-    X_raw = ret.fit_transform(X_raw)
+    X_matrix = procer.fit_transform(X_raw)
     print("  Computed. Saving to disk...")
-    joblib.dump(ret.vocabulary_, vocabfile, compress=2)
-    joblib.dump(X_raw, X_file, compress=4)
-    ret = CountVectorizer(lowercase=False, vocabulary=ret.vocabulary_, dtype=np.int32)
+    vocab = procer.vocabulary_
+    del procer
+    joblib.dump(vocab, vocabfile, compress=2)
+    joblib.dump(X_matrix, X_file, compress=4)
+    ret = CountVectorizer(lowercase=False, vocabulary=vocab, dtype=np.int32)
     ret.transform([]) # prime the pump
+    reclaim_memory()
     return (
         ret,
-        X_raw,
+        X_matrix,
     )
 
 class OBUTopicClassifier:
@@ -824,7 +821,7 @@ class OBUTopicClassifier:
         if workers < 1 or DEBUG_TERM:
           workers = 1
         self._load_data()
-        self._count_words() 
+        self._count_words(max_workers=workers)
         self._prepare_training_index()
 
         to_train = self._find_reachable_nodes()
@@ -859,7 +856,10 @@ class OBUTopicClassifier:
                             if child_slug not in self.classifiers_ and child_slug not in scheduled:
                                 scheduled.add(child_slug)
                                 to_train.append((child_slug, cur_level + 1))
+                        if getattr(classifier, 'N_', 0) >= 2000:
+                            reclaim_memory()
 
+        reclaim_memory()
         return self
 
     def _load_data(self):
@@ -868,26 +868,28 @@ class OBUTopicClassifier:
         for datasource in self.data_sources:
             self.all_the_data_.extend(datasource.get_all_datapoints())
         print("Sorting the datapoints...")
-        self.all_the_data_.sort(key=lambda a: a.get_normalized_content())
+        self.all_the_data_.sort(key=lambda a: a.full_training_text)
+        reclaim_memory()
     
-    def _count_words(self):
+    def _count_words(self, max_workers: int | None = None):
         print("Counting all the words across the entire dataset...")
         X_raw = []
         for datapoint in self.all_the_data_:
-            X_raw.append(datapoint.get_normalized_title())
-            X_raw.append(datapoint.get_normalized_content())
+            X_raw.append(datapoint.title_only)
+            X_raw.append(datapoint.full_training_text)
         shape = len(X_raw)
         self.vectorizer_, X_raw = build_vectorizer(
             X_raw,
             sorted([w for w in STOP_WORDS if w]),
             self.min_df,
+            max_workers=max_workers or self.max_workers,
         )
         if X_raw.shape[0] != shape:
             raise RuntimeError("build_vectorizer mangled the X_raw length?")
         self.X_raw_ = X_raw
         indptr = X_raw.indptr
         for i, dp in enumerate(self.all_the_data_):
-            dp.set_training_rows(title_row=2 * i, content_row=2 * i + 1, indptr=indptr)
+            dp.set_training_rows(title_row=2 * i, full_text_row=2 * i + 1, indptr=indptr)
             dp.free_raw_text()
         reclaim_memory()
 
@@ -902,6 +904,8 @@ class OBUTopicClassifier:
                 self.tag_weights_[t].append(w)
 
         # Free all DataPoint objects from Python heap and trim RAM
+        for datasource in self.data_sources:
+            datasource.data.clear()
         del self.all_the_data_
         reclaim_memory()
 
@@ -1151,7 +1155,7 @@ if __name__ == "__main__":
         dest='max_workers',
         type=int,
         default=4,
-        help="Number of worker threads to train node classifiers in parallel",
+        help="Number of parallel workers for vectorizing and training node classifiers",
     )
     args = argument_parser.parse_args()
     data_sources: list[DataSource] = [WebsiteDataSource(), GoogleDriveFilesDataSource()]
