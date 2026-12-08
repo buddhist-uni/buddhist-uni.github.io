@@ -7,6 +7,7 @@ course: astronomy
 tags:
   - space
 year: 2026
+image: https://stsci-opo.org/STScI-01M8VJ8P947WKCP47DK02CMNZ3.jpg
 month: dec
 ---
 
