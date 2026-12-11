@@ -21,4 +21,5 @@ pages: 210
 A modern Zen master tells his story of hardship and diaspora, showing how Buddhism moved from China to Taiwan and, eventually, the West.
 
 For the 2020 documentary, see [*Master Sheng Yen (Film)*](/content/av/true-colors-master-sheng-yen).
+You can read the first chapter (in a different translation) for free [here](/content/excerpts/childhood-and-youth_sheng-yen).
 
