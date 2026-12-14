@@ -11,7 +11,7 @@ year: 1995
 ---
 
 A very (eighty-thousand-some-odd entries) large and rigorous dictionary of Chinese
-terms related Buddhism, containing historical and philosophical terms, texts,
+terms related to Buddhism, containing historical and philosophical terms, texts,
 persons, temples, schools, places, deities, etc.
 
 The dictionary allows 20 lookups per day for free.
