@@ -18,7 +18,7 @@ pages: 315
 
 > If someone does what you ask them to (like clean the dishes) but you still find yourself upset, there is likely something else going on.
 
-Practical psychological and communication theories for constructive conflict and relationship management, including lessons on how to practice active listening and productive framing, hot to set boundaries, de-escalate, share and receive feedback, and how to identify hidden goals, triggers, conflict styles, and biases.
+Practical psychological and communication theories for constructive conflict and relationship management, including lessons on how to practice active listening and productive framing, how to set boundaries, de-escalate, share and receive feedback, and how to identify hidden goals, triggers, conflict styles, and biases.
 
 Each chapter organizes its frameworks around self-awareness, other-awareness, and relationship building across family, roommate, romantic, and workplace settings for a comprehensive overview of applications.
 
