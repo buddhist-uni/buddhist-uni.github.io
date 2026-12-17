@@ -745,6 +745,27 @@ class DriveCache:
                     row['shortcut_target'] = None
         return [self.row_dict_to_api_dict(row) for row in rows]
 
+    def get_files_of_type_under(self: DriveCache, mime_type: str, parent_id: str, recursively=True, collapse_shortcuts=True) -> Iterator[Dict[str, Any]]:
+        yield from self.sql_query(
+            "parent_id = ? AND mime_type = ? AND shortcut_target IS NULL",
+            (parent_id, mime_type, )
+        )
+        if collapse_shortcuts:
+            shortcuts = self.sql_query(
+                "parent_id = ? AND mime_type = ? AND shortcut_target IS NOT NULL",
+                (parent_id, mime_type, )
+            )
+            yield from self.get_items([s['shortcutDetails']['targetId'] for s in shortcuts])
+        if recursively:
+            subfolders = self.get_subfolders(parent_id, include_shortcuts=collapse_shortcuts)
+            for subfolder in subfolders:
+                yield from self.get_files_of_type_under(
+                    mime_type,
+                    parent_id=subfolder['id'],
+                    recursively=True,
+                    collapse_shortcuts=collapse_shortcuts,
+                )
+
     def get_regular_children(self, parent_id: str) -> List[Dict[str, Any]]:
         """
         Returns direct children of `parent_id` that aren't folders or shortcuts
