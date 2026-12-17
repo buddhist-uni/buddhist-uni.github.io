@@ -1,0 +1,49 @@
+{%- comment -%}
+  A quiz the reader checks on the page, with no form service behind it.
+  The questions live in the page's front matter and are passed in as `quiz`:
+
+  quiz:
+    id: imagery-intro         # unique on the site, sent to Google Analytics
+    questions:
+      - prompt: "Which …?"
+        options:
+          - text: "An answer"
+            reply: "Shown after checking, if this answer was picked"
+          - text: "The right answer"
+            correct: true
+            reply: "Shown after checking"
+
+  A question with one correct option gets radio buttons, a question with
+  more than one gets checkboxes. Replies are optional.
+{%- endcomment -%}
+{%- assign quiz = include.quiz -%}
+<form class="quiz" data-quiz-id="{{ quiz.id }}">
+{%- for question in quiz.questions %}
+  {%- assign qnum = forloop.index -%}
+  {%- assign ncorrect = 0 -%}
+  {%- for option in question.options -%}{%- if option.correct -%}{%- assign ncorrect = ncorrect | plus: 1 -%}{%- endif -%}{%- endfor -%}
+  {%- if ncorrect > 1 -%}{%- assign itype = "checkbox" -%}{%- else -%}{%- assign itype = "radio" -%}{%- endif %}
+  <fieldset class="quiz-question">
+    <legend>{{ question.prompt | markdownify | remove: "<p>" | remove: "</p>" | strip }}</legend>
+    {%- if itype == "checkbox" %}
+    <p class="quiz-hint">Choose all that apply.</p>
+    {%- endif -%}
+    {%- for option in question.options %}
+    <div class="quiz-option">
+      <label><input type="{{ itype }}" name="{{ quiz.id }}-{{ qnum }}"{% if option.correct %} data-correct{% endif %}> {{ option.text | markdownify | remove: "<p>" | remove: "</p>" | strip }}</label>
+      {%- if option.reply %}
+      <div class="quiz-reply" hidden>{{ option.reply | markdownify }}</div>
+      {%- endif %}
+    </div>
+    {%- endfor %}
+    <p class="quiz-verdict" hidden></p>
+  </fieldset>
+{%- endfor %}
+  <p class="quiz-score" role="status"></p>
+  <button type="submit" class="btn">Check my answers</button>
+  <button type="reset" class="btn">Start over</button>
+</form>
+{%- unless quiz_script_included %}
+{%- assign quiz_script_included = true %}
+<script src="/assets/js/quiz.js?u={{ site.data.jsCacheToken }}" defer></script>
+{%- endunless %}
