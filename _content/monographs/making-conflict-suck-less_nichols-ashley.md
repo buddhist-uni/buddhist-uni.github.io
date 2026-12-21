@@ -26,4 +26,4 @@ As a remixed, US-centric Open Educational Resource, the text has many rough edge
 For example, take the pseudoscientific personality types with a big pinch of salt!
 And note that, while Western culture lauds the working out of differences, Buddhism sees the _avoidance_ of conflict and the quiet acceptance of difference (*upekkhā*) as a virtue on par with compassion (*karuṇā*) and loving-kindness (*mettā*).
 
-Note also that the PDF does not embed the numerous videos linked throughout, so readers who want the full multimedia experience should read the online edition linked above.
+Note also that the PDF does not embed the numerous videos linked throughout, so readers who want the full multimedia experience should read the online edition.
