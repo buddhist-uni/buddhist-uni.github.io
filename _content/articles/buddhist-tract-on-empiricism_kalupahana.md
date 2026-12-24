@@ -2,7 +2,7 @@
 title: "A Buddhist Tract on Empiricism"
 authors:
   - kalupahana
-external_url: "https://www.andrew.cmu.edu/user/kk3n/80-300/kalupahana1969.pdf"
+external_url: "https://www.andrew.cmu.edu/user/kk3n/80-300/kalupahana1969.pdf" # one strike
 source_url: "https://doi.org/10.2307/1398098"
 drive_links:
   - "https://drive.google.com/file/d/1VUFeM9Txxv5BjEAK1o21Bjh-Sv32BuBI/view?usp=drivesdk"

@@ -18,7 +18,6 @@ Lots of new content has been added to fill those bibliographies, so check them o
 - Ajahn Brahm talking about the Buddha, supernatural powers, and his time in Thailand in [this fun sutta study class](/content/av/mn12-explanation_brahm)
 - Ajahn Geoff writing about the unconditional [purity of heart](/content/essays/purity-of-heart_geoff)
 - Ajahn Sujato defending both the bardo and comparative studies in [this compelling paper](/content/essays/rebirth-and-the-inbetween_sujato)
-- Sir Edward Dyer [rejoicing in his virtue](https://www.bartleby.com/40/51.html){:target="_blank" ga-event-value="0.2"}
 - Lawrence Mills' translation of [Snp 4.2](/content/canon/snp4.2)
 - [SN 1.71](/content/canon/sn1.71), which answers the question of when the Buddha would approve of murder!
 - [This lovely sutta (SN 35.247)](/content/canon/sn35.247) which compares cognitive dissonance to six animals tied together: either with or without the "post" of mindfulness

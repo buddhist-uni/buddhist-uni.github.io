@@ -4,7 +4,6 @@ subcat: podcast
 authors:
   - "Elizabeth Currid-Halkett"
   - "Ezra Klein"
-alternate_url: "https://lnns.co/tSFkDAKbW2R"
 source_url: "https://www.vox.com/podcasts/2019/11/14/20964420/whole-foods-yoga-npr-elite-ezra-klein-elizabeth-currid-halkett-inequality"
 external_url: "https://podcasts.apple.com/au/podcast/how-whole-foods-yoga-and-npr-became-the/id1081584611?i=1000456788708"
 year: 2019

@@ -5,7 +5,7 @@ authors:
   - "William Van Gordon"
   - "Karen Slade"
   - "Mark D. Griffiths"
-external_url: "https://irep.ntu.ac.uk/id/eprint/15494/1/PubSub3165_Griffiths.pdf"
+external_url: "https://ntu-repository.worktribe.com/output/503351/mindfulness-and-other-buddhist-derived-interventions-in-correctional-settings-a-systematic-review"
 source_url: "https://doi.org/10.1016/j.avb.2013.01.002"
 drive_links:
   - "https://drive.google.com/file/d/1lyHImRJ2X_aQgyo5JbXFThU5WXxzqTWx/view?usp=drivesdk"

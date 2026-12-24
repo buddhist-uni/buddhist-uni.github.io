@@ -3,8 +3,7 @@ title: "Terra Incognita: The Economics of a Shrinking World"
 authors:
   - "Jesús Fernández-Villaverde"
   - "Patrick Norrick"
-external_url: "https://www.nber.org/system/files/working_papers/w35809/w35809.pdf"
-source_url: "https://www.nber.org/papers/w35809"
+external_url: "https://www.nber.org/papers/w35809"
 drive_links:
   - "https://drive.google.com/file/d/10LpmNuNI99TUEbjzZky9H_2PeETRNsrc/view?usp=drivesdk"
 course: future

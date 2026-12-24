@@ -97,7 +97,8 @@ def cmd_filter(log_path: str, keep_pairs_json: str, out_md: str):
         host, status = pk.split("|", 1)
         u_cnt = len(by_pair[pk])
         t_cnt = sum(len(files) for files in by_pair[pk].values())
-        md.append(f"| `{host}` | `{status}` | {u_cnt} | {t_cnt} | {keep_pairs[pk]} |")
+        note = keep_pairs[pk].replace("|", "\\|")
+        md.append(f"| `{host}` | `{status}` | {u_cnt} | {t_cnt} | {note} |")
 
     md.extend(["", "## Failing URLs by Host & Status", ""])
     for pk in sorted(by_pair.keys()):
