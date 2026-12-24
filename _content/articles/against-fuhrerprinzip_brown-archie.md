@@ -1,5 +1,5 @@
 ---
-title: "Against the Führerprinzip: For Collective Leadership"
+title: "Against the *Führerprinzip*: For Collective Leadership"
 authors:
   - "Archie Brown"
 external_url: "https://www.mitpressjournals.org/doi/pdf/10.1162/DAED_a_00401"

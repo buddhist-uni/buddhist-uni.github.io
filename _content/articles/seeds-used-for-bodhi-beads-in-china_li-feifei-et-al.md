@@ -15,6 +15,7 @@ tags:
   - mahayana
   - bart
   - plants
+  - material-culture
 year: 2014
 month: jan
 journal: "Journal of Ethnobiology and Ethnomedicine"
