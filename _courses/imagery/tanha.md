@@ -5,6 +5,36 @@ slug: "course parts don't get unique slugs"
 layout: "imagerycoursepart"
 order: 2
 description: "Literally “thirst,” <i>taṇhā</i> is our addiction to worldly, sensual pleasures: the primary mental disease we are trying to overcome."
+quiz:
+  id: imagery-tanha
+  questions:
+    - prompt: "Which of the following are examples of *taṇhā*?"
+      options:
+        - text: "being suicidal"
+          correct: true
+          reply: "Yes. Bhikkhu Anālayo gives suicidal intentions as a self-evident example of craving for non-existence, *vibhava-taṇhā*."
+        - text: "being fussy"
+          correct: true
+          reply: "Yes. Insisting that food, clothes or a place to stay be just so is craving too. Three of the four \"arisings of craving\" for monastics are about robes, food and lodging."
+        - text: "being ambitious"
+          correct: true
+          reply: "Yes. King Koravya in the Raṭṭhapāla Sutta would conquer every rich land he heard of. A thirst for more is never satisfied."
+        - text: "the aspiration to merge with ultimate reality"
+          correct: true
+          reply: "Yes. Bhikkhu Anālayo suggests that craving for non-existence can take this lofty form too: the wish to merge with an ultimate reality, so that the self is gone."
+    - prompt: "How many types of *taṇhā* are there?"
+      options:
+        - text: "3"
+          correct: true
+          reply: "Yes. The second noble truth names three: craving for sensual pleasures, for existence and for non-existence (SN 56.11)."
+        - text: "4"
+          correct: true
+          reply: "Yes. The Saṅgīti Sutta (DN 33) lists four arisings of craving for monastics: about robes, food, lodging and forms of existence."
+        - text: "5"
+          reply: "No. The lists in this lesson's readings have three, four or six."
+        - text: "6"
+          correct: true
+          reply: "Yes. Craving can arise for each of the six kinds of sense objects (SN 27.8)."
 ---
 
 ## Introducing Our Textbooks
@@ -79,5 +109,7 @@ Please read Bhante Analayo's essay on *taṇhā* now (if you haven't already) an
 
 ## Quiz
 
-Once you've digested all that, and think you're ready, take [**this lesson's quiz**](https://docs.google.com/forms/d/e/1FAIpQLSfDdT74cnB7pzOVyZiqU2p9I41xXJUVmpZBJ7NySkhhjz9ePQ/viewform){:target="_blank"}
+Once you've digested all that, and think you're ready, take this lesson's quiz:
+
+{% include quiz.html quiz=page.quiz %}
 
